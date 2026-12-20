@@ -321,7 +321,7 @@ struct SetupView: View {
                     Image(systemName:"moon.stars.fill").font(.system(size:16))
                     Text("api.openai.com").font(.system(size:13,weight:.medium)).tracking(0.5)
                 }.foregroundColor(ice)
-                Text("编程接续").font(.system(size:34,weight:.bold)).tracking(1.5)
+                Text("codexAPIConn").font(.system(size:30,weight:.bold)).lineLimit(1).minimumScaleFactor(0.85)
                 Text("使用自己的项目密钥\n在新对话中沿用设置").lineSpacing(5).font(.system(size:15)).foregroundColor(muted)
             }.padding(.leading,34).padding(.bottom,45).frame(width:304,alignment:.leading)
             Group {
@@ -381,7 +381,7 @@ let host = NSHostingView(rootView:content)
 let bounds = host.fittingSize
 let window = NSWindow(contentRect:NSRect(origin:.zero,size:bounds),
                       styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
-window.title = "编程接续 · 连接设置"
+window.title = "codexAPIConn · 连接设置"
 window.isReleasedWhenClosed = false
 window.titleVisibility = .hidden
 window.titlebarAppearsTransparent = true

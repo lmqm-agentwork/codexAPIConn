@@ -780,7 +780,7 @@ def tk_connect():
         raise Problem("无法打开本机窗口。请按使用说明在本人私有终端运行 grant --model 模型名。") from None
 
     window.withdraw()
-    window.title("连接 OpenAI 项目 · 本机设置")
+    window.title("codexAPIConn · 连接设置")
     window.resizable(False, False)
     seen = key_stamp()
     active, saved = preferences()
