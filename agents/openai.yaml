@@ -1,0 +1,6 @@
+interface:
+  display_name: "用自己的 OpenAI 项目接续编程"
+  short_description: "在本机连接个人项目密钥，记住模型、推理强度和允许发送的内容"
+  default_prompt: "请用 $openai-handoff 打开本机窗口连接 API 密钥。"
+policy:
+  allow_implicit_invocation: false
