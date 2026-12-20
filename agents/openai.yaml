@@ -1,6 +1,6 @@
 interface:
-  display_name: "codexAPIConn · 用自己的 OpenAI 项目接续编程"
-  short_description: "在本机连接个人项目密钥，记住模型、推理强度和允许发送的内容"
-  default_prompt: "请用 $openai-handoff 打开本机窗口连接 API 密钥。"
+  display_name: "codexAPIConn · 用 API 分担独立任务"
+  short_description: "说 use API 或 use token，让 Codex 判断如何分担独立编程和长输出任务"
+  default_prompt: "请用 $use-api 检查自动分担状态，本次不发送任务。"
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true

@@ -77,6 +77,94 @@ class OfflineTest(unittest.TestCase):
         prompt.assert_not_called()
         return rc, msg
 
+    def assist(self, text="生成八组日期解析的边界测试", kind="tests"):
+        out = io.StringIO()
+        with patch.object(app.sys, "stdin", io.TextIOWrapper(io.BytesIO(text.encode()))), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = app.main(["assist", "--kind", kind])
+        self.assertNotIn(FAKE, out.getvalue())
+        self.socket.assert_not_called()
+        return code, out.getvalue()
+
+    def test_auto_legacy_off_and_no_key_access(self):
+        self.assertIn("不可用", self.invoke("mode")[1])
+        self.grant()
+        with app.key_dir() as root:
+            state = app.load_state(root)
+            del state["grant"]["auto"]
+            app.save_state(root, state)
+        with patch.object(app, "read_key") as read:
+            self.assertIn("不可用", self.invoke("mode")[1])
+            self.assertEqual(self.assist()[0], 3)
+            read.assert_not_called()
+        self.transport.assert_not_called()
+
+    def test_auto_window_opt_in_and_manual_off(self):
+        self.grant()
+        stamp = app.key_stamp()
+        choice = dict(model=MODEL, secret="", effort="high", filesOnly=False, consent=False, auto=True)
+        initial, replies = self.window_exchange(choice)
+        self.assertFalse(initial["auto"])
+        self.assertEqual(replies, [b"\n"])
+        self.assertTrue(app.window_settings(stamp)["auto"])
+        self.assertEqual(self.invoke("mode")[1].strip(), "自动分担可用")
+        self.assertEqual(self.invoke("manual")[0], 0)
+        with self.assertRaises(app.Problem):
+            app.save_connection(MODEL, "", stamp, False, False, "high", auto=True, expected_auto=True)
+        self.assertEqual(self.assist()[0], 3)
+        self.assertTrue(app.preferences()[0]["stdin"])
+        self.assertEqual(stamp, app.key_stamp())
+        self.transport.assert_not_called()
+
+    def test_auto_independent_jobs_and_reuse(self):
+        self.grant("--auto", "--effort", "high")
+        for i, (kind, token) in enumerate((("code", "实现"), ("tests", "测试"), ("long", "交付物")), 1):
+            code, out = self.assist("按通用格式生成完整的整数分类示例", kind)
+            self.assertEqual(code, 0, out)
+            self.assertIn("已完成一次请求", out)
+            self.assertNotIn("def unique", out)
+            body = json.loads(self.conn.request.call_args.kwargs["body"])
+            self.assertIn(token, body["input"])
+            self.assertFalse(body["store"])
+            self.assertEqual(body["reasoning"]["effort"], "high")
+            self.assertIn("已复用", self.assist("按通用格式生成完整的整数分类示例", kind)[1])
+            self.assertEqual(self.conn.request.call_count, i)
+        self.assertNotIn("整数分类", (self.folder / app.STATE).read_text())
+
+    def test_auto_refuses_file_scope_and_unsafe_input(self):
+        self.assertNotEqual(self.invoke("grant", "--model", MODEL, "--auto", "--files-only",
+                                        consent="开启授权")[0], 0)
+        self.grant("--files-only")
+        with self.assertRaises(app.Problem):
+            app.save_connection(MODEL, "", app.key_stamp(), True, False, auto=True)
+        self.assertEqual(self.assist()[0], 3)
+        self.grant("--auto")
+        for text in (FAKE, "https://example.org", "a@example.org", " /private/demo", "字"*1025, chr(96)*3, ""):
+            self.assertNotEqual(self.assist(text)[0], 0)
+        self.assertNotEqual(self.assist(kind="shell")[0], 0)
+        self.transport.assert_not_called()
+
+    def test_auto_pause_revoke_and_no_retry(self):
+        self.grant("--auto")
+        self.respond(*app.simulate("quota"))
+        self.assertEqual(self.assist()[0], 4)
+        self.assertIn("不可用", self.invoke("mode")[1])
+        self.assertEqual(self.assist("第二组")[0], 3)
+        self.assertEqual(self.invoke("revoke")[0], 0)
+        self.assertEqual(self.assist()[0], 3)
+        self.assertEqual(self.conn.request.call_count, 1)
+
+    def test_auto_changed_key_or_scope_does_not_inherit(self):
+        self.grant("--auto")
+        app.save_connection("gpt-6.2-sol", "", app.key_stamp(), False, True)
+        self.assertEqual(self.assist()[0], 3)
+        self.grant("--auto")
+        self.keyfile.unlink()
+        self.create_key()
+        self.assertIn("不可用", self.invoke("mode")[1])
+        self.assertEqual(self.assist()[0], 3)
+        self.transport.assert_not_called()
+
     def test_one_grant_multiple_tasks_and_reopen(self):
         tasks = self.grant()
         original = "这里是完整任务\r\n" + "请保留空白  \n" * 800

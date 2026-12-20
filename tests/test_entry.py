@@ -168,7 +168,11 @@ raise SystemExit(app.main(sys.argv[2:]))
     def test_skill_examples_match_standalone(self):
         text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         policy = (ROOT / "agents" / "openai.yaml").read_text(encoding="utf-8")
-        self.assertIn("allow_implicit_invocation: false", policy)
+        self.assertIn("allow_implicit_invocation: true", policy)
+        self.assertIn("name: use-api", text)
+        self.assertIn("$use-api", policy)
+        for phrase in ("use API", "use token", "独立编程", "长输出"):
+            self.assertIn(phrase, text.split("---")[1])
         lines = [line.split() for line in text.splitlines() if line.startswith("python3 ")]
         self.assertEqual([line[4] for line in lines], ["run", "demo"])
         lines = lines[1:]

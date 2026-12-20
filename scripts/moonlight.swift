@@ -3,11 +3,11 @@ import AppKit
 
 struct Setup: Codable {
     let model: String, known: [String:[String]], saved: [String:String]
-    let hasKey: Bool, active: Bool, filesOnly: Bool
+    let hasKey: Bool, active: Bool, filesOnly: Bool, auto: Bool
 }
 struct Choice: Encodable {
     let model: String, effort: String, secret: String
-    let filesOnly: Bool, consent: Bool
+    let filesOnly: Bool, consent: Bool, auto: Bool
 }
 
 extension Color {
@@ -144,6 +144,7 @@ struct SetupView: View {
     @State private var custom: String
     @State private var filesOnly: Bool
     @State private var draft: [String:String]
+    @State private var auto: Bool
     @State private var consent = false
     @State private var secret = ""
     @State private var error = ""
@@ -156,6 +157,7 @@ struct SetupView: View {
         _selected = State(initialValue: named || setup.model.isEmpty ? setup.model : "custom")
         _custom = State(initialValue: named ? "" : setup.model)
         _filesOnly = State(initialValue: setup.filesOnly)
+        _auto = State(initialValue: setup.auto && !setup.filesOnly)
         _draft = State(initialValue: setup.saved)
     }
     var model: String { selected == "custom" ? custom.trimmingCharacters(in:.whitespacesAndNewlines) : selected }
@@ -166,10 +168,10 @@ struct SetupView: View {
     }
     var keep: Bool { setup.active && setup.model == model && setup.filesOnly == filesOnly }
     var ready: Bool { !model.isEmpty && (setup.hasKey || !secret.isEmpty) && (keep || consent) }
-    func reset() { consent = false; error = "" }
+    func reset() { consent = false; auto = keep && setup.auto && !filesOnly; error = "" }
     func save() {
         guard ready && !done else { return }
-        error = commit(Choice(model:model,effort:effort,secret:secret,filesOnly:filesOnly,consent:consent))
+        error = commit(Choice(model:model,effort:effort,secret:secret,filesOnly:filesOnly,consent:consent,auto:auto && !filesOnly))
         secret = ""
         done = error.isEmpty
     }
@@ -248,7 +250,7 @@ struct SetupView: View {
                 scopeButton(true,"仅指定文件","doc")
             }.padding(3).background(.black.opacity(0.20),in:RoundedRectangle(cornerRadius:12))
             Text(filesOnly ? "只发送你放进投递目录并点名的文件，聊天正文不会发出。"
-                 : "每次只发你点名的文字或文件，不会发送整段聊天。")
+                 : auto ? "允许发送你指定的内容，以及自动分担所需的脱敏摘要。" : "每次只发你点名的文字或文件，不会发送整段聊天。")
                 .foregroundColor(muted).font(.system(size:12))
         }
     }
@@ -264,6 +266,11 @@ struct SetupView: View {
             Text(keep ? "只改推理强度无需重新授权。可随时撤销。" :
                  setup.active ? "保存后替换原授权。同一系统用户下的程序也能调用。" : "可随时撤销。同一系统用户下的程序也能调用。")
                 .font(.system(size:12)).foregroundColor(muted)
+            Toggle("用 API 自动分担独立编程和长输出任务", isOn:$auto)
+                .toggleStyle(.checkbox).font(.system(size:14,weight:.semibold)).disabled(filesOnly)
+            Text(filesOnly ? "仅指定文件时无法自动发送需求摘要。" :
+                 "跨项目发送脱敏摘要，无需逐次确认。API 费用另计。")
+                .font(.system(size:12)).foregroundColor(muted).fixedSize(horizontal:false,vertical:true)
             HStack(alignment:.top,spacing:8) {
                 Image(systemName:"exclamationmark.triangle").foregroundColor(Color(hex:0xFFDAA2))
                 Text("按项目用量计费，无本地金额上限。赠额用完后可能继续扣费或自动充值，收到余额耗尽提示后暂停。")
@@ -294,7 +301,7 @@ struct SetupView: View {
         }
     }
     var form: some View {
-        VStack(alignment:.leading,spacing:18) {
+        VStack(alignment:.leading,spacing:13) {
             Text("连接设置").font(.system(size:23,weight:.semibold))
             modelSection
             keySection
@@ -322,7 +329,7 @@ struct SetupView: View {
                     Text("api.openai.com").font(.system(size:13,weight:.medium)).tracking(0.5)
                 }.foregroundColor(ice)
                 Text("codexAPIConn").font(.system(size:30,weight:.bold)).lineLimit(1).minimumScaleFactor(0.85)
-                Text("使用自己的项目密钥\n在新对话中沿用设置").lineSpacing(5).font(.system(size:15)).foregroundColor(muted)
+                Text("Codex 负责集成和验证\n个人 API 分担重复工作").lineSpacing(5).font(.system(size:15)).foregroundColor(muted)
             }.padding(.leading,34).padding(.bottom,45).frame(width:304,alignment:.leading)
             Group {
                 if done { success } else { form }
@@ -359,7 +366,7 @@ var channel: FileHandle?
 let initial: Setup
 if preview {
     initial = Setup(model:"gpt-6.3-astra", known:["gpt-6.3-astra":["low","medium","high","xhigh","max"]],
-                    saved:["gpt-6.3-astra":"high"],hasKey:false,active:false,filesOnly:false)
+                    saved:["gpt-6.3-astra":"high"],hasKey:false,active:false,filesOnly:false,auto:false)
 } else {
     guard args.count == 2, let fd = Int32(args[1]), fd > 2 else { exit(2) }
     let link = FileHandle(fileDescriptor:fd,closeOnDealloc:true)

@@ -86,6 +86,11 @@ def arguments(argv):
     grant = sub.add_parser("grant", allow_abbrev=False, help="本人为一个模型开启持续授权，可能持续计费")
     grant.add_argument("--model", required=True, help="本次授权的固定模型")
     grant.add_argument("--effort", help="推理强度，省略时沿用此模型上次保存的设置")
+    grant.add_argument("--auto", action="store_true", help="同意自动分担独立编程和长输出任务，可能计费")
+    sub.add_parser("mode", help="离线核对自动分担是否可用，不显示个人路径")
+    sub.add_parser("manual", help="停止自动分担，保留手动授权")
+    assist = sub.add_parser("assist", allow_abbrev=False, help="自动分担一项脱敏的独立任务，可能计费")
+    assist.add_argument("--kind", required=True, choices=("code", "tests", "long"), help="独立编程、测试或其他长输出")
     grant.add_argument("--files-only", action="store_true", help="仅接受投递文件，不接受直接正文")
     for action, meaning in (("run", "在授权内处理一个任务，只返回回执"),
                             ("retry", "仅对确定被拒的同一任务明确重试一次"),
@@ -367,7 +372,11 @@ def run(args):
         return connect()
     if args.action == "setup":
         return setup()
-    if args.action in ("grant", "inspect", "run", "retry", "read", "status", "revoke"):
+    if args.action == "mode":
+        grant, _ = preferences()
+        print("自动分担可用" if auto_ready(grant) else "自动分担关闭或不可用")
+        return
+    if args.action in ("grant", "inspect", "run", "retry", "read", "status", "revoke", "assist", "manual"):
         return scoped(args)
     live = args.action == "send"
     if live:
@@ -455,6 +464,12 @@ def save_state(root, state):
     persist(root, STATE, json.dumps(state, ensure_ascii=False))
 
 
+def auto_ready(grant):
+    # Existing grants are manual, even when they permit stdin.
+    return bool(grant and grant.get("auto") is True and grant.get("stdin") is True
+                and same_grant(grant, grant["model"], key_stamp(), False))
+
+
 def show_status(grant):
     if not grant:
         print("免重复确认已关闭。原来的一次性入口仍可用。")
@@ -464,12 +479,18 @@ def show_status(grant):
     print("推理强度", LABELS[checked_effort(grant["model"], grant.get("effort", "default"))])
     if grant.get("stopped"):
         print(grant["stopped"])
+    print("自动分担可用" if auto_ready(grant) else "自动分担未启用或不可用")
     print("投递目录", Path.home() / HOME / "tasks")
     print("允许直接传入任务正文" if grant.get("stdin") else "只允许投递目录内的指定文件")
 
 
 def authorize(root, state, args):
     terminal()
+    if args.auto and args.files_only:
+        raise Problem("仅指定文件时不能开启自动分担。")
+    if args.auto:
+        print("本机同一用户的 Codex 可跨项目自动发送脱敏需求摘要，分担独立编程和长输出任务。"
+              "每次调用可能单独收费，Plus 不含订阅赠额。")
     model = validate_model(args.model)
     effort = checked_effort(model, args.effort if args.effort is not None
                             else state.get("efforts", {}).get(model, "default"))
@@ -487,16 +508,16 @@ def authorize(root, state, args):
         os.stat(KEYNAME, dir_fd=root, follow_symlinks=False)
     except FileNotFoundError:
         setup()
-    apply_grant(root, state, model, args.files_only, effort)
+    apply_grant(root, state, model, args.files_only, effort, args.auto)
     show_status(state["grant"])
 
 
-def apply_grant(root, state, model, files_only, effort):
+def apply_grant(root, state, model, files_only, effort, auto=False):
     _, identity = read_key(with_identity=True)
     with private_directory(root, "tasks", True) as folder, private_directory(root, "results", True):
         info = os.fstat(folder)
     state["grant"] = {"model": model, "key": identity, "scope": SCOPE, "stdin": not files_only,
-                      "folder": [info.st_dev, info.st_ino]}
+                      "folder": [info.st_dev, info.st_ino], "auto": auto}
     remember_effort(root, state, effort)
 
 
@@ -528,8 +549,32 @@ def receipt(root, record, full=False, cached=True):
         print(Path.home() / HOME / "results" / record["file"])
 
 
+def assist_payload(grant, kind):
+    if not auto_ready(grant):
+        raise Problem("自动分担未开启或授权已失效。交给 Codex 继续，未发送。", 3)
+    summary = task_text("-").strip()
+    if (len(summary.encode()) > 3072 or
+            re.search(r"(?i)(?:\S+@\S+|https?://|(?:^|\s)(?:/|~/|[a-z]:\\)|\x60\x60\x60|BEGIN .*KEY)", summary)):
+        raise Problem("自动分担只接收简短脱敏摘要。请由 Codex 本地处理。")
+    job = {"code": "按给定接口和约束写出完整可独立验证的实现，注明必要假设。",
+           "tests": "编写可独立核验的测试用例，包含边界条件。",
+           "long": "根据给定要求完成独立交付物，遵循约定格式和验收条件。"}[kind]
+    data = {"model": validate_model(grant["model"]), "store": False, "max_output_tokens": 4096,
+            "input": job + "仅输出建议，不执行操作，不索取其他数据。\n" + summary}
+    effort = checked_effort(grant["model"], grant.get("effort", "default"))
+    if effort != "default":
+        data["reasoning"] = {"effort": effort}
+    return json.dumps(data, ensure_ascii=False, indent=2).encode()
+
+
 def dispatch(root, state, args):
-    name = args.task
+    grant = state["grant"]
+    if args.action == "assist":
+        payload = assist_payload(grant, args.kind)
+        label = {"code": "独立编程", "tests": "批量测试", "long": "独立长任务"}[args.kind]
+        name = label + "-" + digest(payload)[:24] + ".txt"
+    else:
+        name = args.task
     if not re.fullmatch(r"[\w一-鿿][\w一-鿿 .-]{0,57}\.(txt|md)", name) or SECRET.search(name):
         raise Problem("请给出投递目录中的普通 .txt 或 .md 文件名，不含路径或凭据。")
     jobs = state["jobs"]
@@ -537,22 +582,22 @@ def dispatch(root, state, args):
         if name not in jobs:
             raise Problem("没有该任务的本地回执。")
         return receipt(root, jobs[name], full=True)
-    grant = state["grant"]
     if not grant or grant["scope"] != SCOPE:
         raise Problem("未开启对应授权。请本人在私有终端使用 grant，已有结果可用 read。", 3)
     effort = grant.get("effort", "default")
-    if args.stdin:
-        if not grant.get("stdin"):
-            raise Problem("本次只授权了投递文件，不接受直接正文。", 3)
-        payload = request_bytes(grant["model"], "-", effort=effort)
-    else:
-        with private_directory(root, "tasks") as folder:
-            info = os.fstat(folder)
-            if grant["folder"] != [info.st_dev, info.st_ino]:
-                raise Problem("投递目录已更换，原授权不适用。", 3)
-            payload = request_bytes(grant["model"], name, folder, effort)
-    if args.action == "inspect":
-        return preview(payload)
+    if args.action != "assist":
+        if args.stdin:
+            if not grant.get("stdin"):
+                raise Problem("本次只授权了投递文件，不接受直接正文。", 3)
+            payload = request_bytes(grant["model"], "-", effort=effort)
+        else:
+            with private_directory(root, "tasks") as folder:
+                info = os.fstat(folder)
+                if grant["folder"] != [info.st_dev, info.st_ino]:
+                    raise Problem("投递目录已更换，原授权不适用。", 3)
+                payload = request_bytes(grant["model"], name, folder, effort)
+        if args.action == "inspect":
+            return preview(payload)
     stamp = digest(payload)
     if name in jobs and jobs[name]["request"] != stamp:
         raise Problem("同名任务的内容、模型或推理强度有变。原结果保留，新任务请另取名。")
@@ -617,6 +662,12 @@ def scoped(args):
                 return authorize(root, state, args)
             if args.action == "status":
                 return show_status(state["grant"])
+            if args.action == "manual":
+                if state["grant"]:
+                    state["grant"]["auto"] = False
+                    save_state(root, state)
+                print("已关闭自动分担，手动授权不变。")
+                return
             if args.action == "revoke":
                 state["grant"] = None
                 save_state(root, state)
@@ -654,7 +705,9 @@ def same_grant(grant, model, seen, files_only):
                 and grant["stdin"] == (not files_only))
 
 
-def save_connection(model, secret, seen, files_only, consent, effort=None):
+def save_connection(model, secret, seen, files_only, consent, effort=None, auto=None, expected_auto=None):
+    if auto is True and files_only:
+        raise Problem("仅指定文件时不能开启自动分担。")
     if not consent and seen is None:
         raise Problem("请先阅读和选择授权范围。")
     model = validate_model(model)
@@ -665,19 +718,21 @@ def save_connection(model, secret, seen, files_only, consent, effort=None):
     with key_dir(create=True) as root:
         fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = load_state(root)
-        if key_stamp() != seen:
+        if key_stamp() != seen or (expected_auto is not None and auto_ready(state["grant"]) != expected_auto):
             raise Problem("专用配置已变化。请关闭窗口再重新连接。")
         if effort is None:
             effort = state.get("efforts", {}).get(model, "default")
         checked_effort(model, effort)
         if same_grant(state["grant"], model, seen, files_only):
+            if auto is not None:
+                state["grant"]["auto"] = auto
             remember_effort(root, state, effort)
             return
         if not consent:
             raise Problem("模型或授权范围有变化，请先核对并同意授权。")
         if seen is None:
             store_key(root, secret)
-        apply_grant(root, state, model, files_only, effort)
+        apply_grant(root, state, model, files_only, effort, auto is True)
 
 
 def window_settings(seen):
@@ -685,13 +740,14 @@ def window_settings(seen):
     model = active.get("model", "")
     files = bool(active) and not active.get("stdin")
     return dict(model=model, saved=saved, known=EFFORTS, hasKey=seen is not None,
-                filesOnly=files, active=same_grant(active, model, seen, files))
+                auto=auto_ready(active), filesOnly=files, active=same_grant(active, model, seen, files))
 
 
 def serve_window(channel, seen):
     """One private local channel. The UI gets no existing key, task, or receipt."""
     channel.settimeout(20)
-    channel.sendall(json.dumps(window_settings(seen)).encode() + b"\n")
+    initial = window_settings(seen)
+    channel.sendall(json.dumps(initial).encode() + b"\n")
     with channel.makefile("rb") as stream:
         if stream.readline(32) != b"ready\n":
             raise Problem("本机界面启动失败，请检查图形环境。")
@@ -706,11 +762,12 @@ def serve_window(channel, seen):
             choice = json.loads(line)
             if (not isinstance(choice, dict) or
                     any(type(choice.get(k)) is not str for k in ("model", "effort", "secret")) or
+                    ("auto" in choice and type(choice["auto"]) is not bool) or
                     any(type(choice.get(k)) is not bool for k in ("filesOnly", "consent"))):
                 raise Problem("未识别本机窗口的设置。")
             try:
                 save_connection(choice["model"], choice["secret"], seen, choice["filesOnly"],
-                                choice["consent"], choice["effort"])
+                                choice["consent"], choice["effort"], choice.get("auto"), initial["auto"])
             except Problem as exc:
                 channel.sendall((str(exc) + "\n").encode())
             except OSError:
@@ -826,13 +883,18 @@ def tk_connect():
     else:
         line(9, "沿用本机专用密钥。只改推理强度时，无需重新授权。")
     line(11, "持续授权 · 可能产生费用", True)
-    line(12, URL + "\n只处理明确提交的任务。每次最多 32 KiB 输入，4096 个输出标记。"
+    line(12, URL + "\n手动提交或按下方授权分担任务。每次最多 32 KiB 输入，4096 个输出标记。"
          "不设次数、日期或总金额上限，可能使用付费余额和自动充值。"
          "同一系统用户下的程序也能调用。收到额度耗尽或认证失败后暂停。")
     for column, title in enumerate(("指定聊天正文或文件", "仅指定文件")):
         ttk.Radiobutton(form, variable=files, value=bool(column), text=title).grid(
             row=13, column=column, pady=(6, 2), sticky="w")
-    enabled = ttk.Label(form, text="已开启持续授权。只改推理强度，无需重新授权。")
+    original_auto = auto_ready(active)
+    auto = tk.BooleanVar(window, False)
+    automatic = ttk.Checkbutton(form, variable=auto, text="用 API 自动分担独立编程和长输出任务，可能另计费")
+    automatic.grid(row=15, column=0, columnspan=2, sticky="w")
+    line(16, "同一用户跨项目自动发送脱敏需求摘要。Plus 不含赠额。仅指定文件时不可用。")
+    enabled = ttk.Label(form, text="已开启持续授权。调整推理强度无需重新授权。")
     consent_box = ttk.Checkbutton(form, variable=consent, text="我同意持续调用此模型，替换原授权，后续任务无需逐次确认")
     consent_box.grid(row=14, column=0, columnspan=2, pady=4, sticky="w")
 
@@ -845,7 +907,9 @@ def tk_connect():
         consent_box.grid_remove()
         enabled.grid_remove()
         (enabled if unchanged else consent_box).grid(row=14, column=0, columnspan=2, pady=4, sticky="w")
-        submit.configure(text="保存推理强度" if unchanged else "保存并授权")
+        auto.set(unchanged and active.get("auto") is True and not files.get())
+        automatic.configure(state="disabled" if files.get() else "normal")
+        submit.configure(text="保存设置" if unchanged else "保存并授权")
 
     def refresh_effort(*_):
         model = model_name()
@@ -873,7 +937,7 @@ def tk_connect():
             return
         try:
             effort = levels(model)[effort_picker.current()]
-            save_connection(model, secret.get(), seen, files.get(), consent.get(), effort)
+            save_connection(model, secret.get(), seen, files.get(), consent.get(), effort, auto.get(), original_auto)
         except Problem as exc:
             messagebox.showwarning("尚未连接", str(exc), parent=window)
             return
@@ -887,7 +951,7 @@ def tk_connect():
         close()
 
     footer = ttk.Frame(form)
-    footer.grid(row=15, column=0, columnspan=2, sticky="e", pady=(14, 0))
+    footer.grid(row=17, column=0, columnspan=2, sticky="e", pady=(14, 0))
     ttk.Button(footer, text="取消", command=close).pack(side="left", padx=6)
     submit = ttk.Button(footer, text="保存并授权", command=save)
     submit.pack(side="left")
